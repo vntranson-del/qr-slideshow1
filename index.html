@@ -1,0 +1,170 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>QR Slideshow từ Excel</title>
+  <!-- Dùng CDN để chắc chắn tải được thư viện -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    body { font-family: sans-serif; text-align: center; margin: 0; padding: 0; }
+    #qrcode { width: 300px; height: 300px; margin: 20px auto; }
+    .controls button { margin: 5px; padding: 10px; font-size: 16px; }
+    #info { margin-top: 10px; font-weight: bold; }
+    #warning { color: red; font-weight: bold; margin-top: 10px; }
+    #author { position: fixed; bottom: 10px; right: 10px; font-size: 14px; color: gray; }
+    #speedValue { font-weight: bold; }
+    @media (max-width: 600px) {
+      #qrcode { width: 200px; height: 200px; }
+      .controls button { padding: 15px; font-size: 18px; width: 45%; }
+      input, select { font-size: 18px; padding: 5px; margin: 5px; }
+      h2 { font-size: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <h2>Trình chiếu QR từ Excel</h2>
+  <input type="file" id="uploadExcel" accept=".xlsx,.xls" /><br><br>
+  
+  Chọn sheet: <select id="sheetSelect" onchange="reloadSheet()"></select><br><br>
+  Chọn cột: <select id="colSelect" onchange="reloadColumn()"></select><br><br>
+  Chọn hàng bắt đầu: <input type="number" id="rowIndex" value="1" min="1" />
+  <button onclick="setRow()">Bắt đầu từ hàng này</button>
+  
+  <div id="qrcode"></div>
+  <div id="info"></div>
+  <div id="warning"></div>
+  
+  <div class="controls">
+    <button onclick="prev()">◀ Trước</button>
+    <button onclick="toggle()">⏯ Tạm dừng / Tiếp tục</button>
+    <button onclick="next()">▶ Sau</button>
+    <button onclick="reset()">🔄 Reset</button>
+    <br>
+    Tốc độ: 
+    <input type="range" id="speed" min="100" max="5000" step="100" value="1000" onchange="changeSpeed()" />
+    <span id="speedValue">1000 ms</span>
+    <br>
+    <button onclick="decreaseSpeed()">➖ Giảm tốc</button>
+    <button onclick="increaseSpeed()">➕ Tăng tốc</button>
+    <br><br>
+    <button onclick="exportReport()">📄 Xuất báo cáo TXT</button>
+  </div>
+
+  <div id="author">Trần Anh Sơn Prod</div>
+
+  <script>
+    let data = [], rows = [], workbook;
+    let index = 0, playing = false, interval = 1000, timer;
+    let scanned = [], emptyCount = 0;
+
+    function initColDropdown() {
+      let colSelect = document.getElementById("colSelect");
+      colSelect.innerHTML = "";
+      for (let i = 0; i < 25; i++) {
+        let letter = String.fromCharCode(65 + i);
+        let opt = document.createElement("option");
+        opt.value = letter;
+        opt.text = letter;
+        colSelect.appendChild(opt);
+      }
+    }
+    initColDropdown();
+
+    document.getElementById("uploadExcel").addEventListener("change", function(e) {
+      let reader = new FileReader();
+      reader.onload = function(e) {
+        workbook = XLSX.read(e.target.result, {type: 'binary'});
+        let sheetSelect = document.getElementById("sheetSelect");
+        sheetSelect.innerHTML = "";
+        workbook.SheetNames.forEach(name => {
+          let opt = document.createElement("option");
+          opt.value = name;
+          opt.text = name;
+          sheetSelect.appendChild(opt);
+        });
+        reloadSheet();
+        start();
+      };
+      reader.readAsBinaryString(e.target.files[0]);
+    });
+
+    function reloadSheet() {
+      let sheetName = document.getElementById("sheetSelect").value;
+      let sheet = workbook.Sheets[sheetName];
+      rows = XLSX.utils.sheet_to_json(sheet, {header:1});
+      reloadColumn();
+    }
+
+    function letterToIndex(letter) {
+      letter = letter.trim().toUpperCase();
+      let sum = 0;
+      for (let i = 0; i < letter.length; i++) {
+        sum *= 26;
+        sum += letter.charCodeAt(i) - 65 + 1;
+      }
+      return sum - 1;
+    }
+
+    function reloadColumn() {
+      if (!rows || rows.length === 0) return;
+      let colLetter = document.getElementById("colSelect").value;
+      let col = letterToIndex(colLetter);
+      data = rows.map(row => row[col]);
+      index = 0; scanned = []; emptyCount = 0;
+      showQR(index);
+    }
+
+    function setRow() {
+      stop();
+      let rowInput = parseInt(document.getElementById("rowIndex").value);
+      if (rowInput >= 1 && rowInput <= rows.length) {
+        index = rowInput - 1;
+        showQR(index);
+        start();
+      } else {
+        document.getElementById("warning").innerText = "⚠ Số hàng không hợp lệ!";
+      }
+    }
+
+    function showQR(i) {
+      document.getElementById("qrcode").innerHTML = "";
+      document.getElementById("warning").innerText = "";
+      let value = data[i];
+      if (!value) {
+        emptyCount++;
+        document.getElementById("warning").innerText = "⚠ Hàng " + (i+1) + " trống!";
+        if (emptyCount >= 3) {
+          stop();
+          document.getElementById("warning").innerText = "⛔ Dừng lại: 3 hàng trống liên tiếp!";
+        }
+        return;
+      }
+      emptyCount = 0;
+      new QRCode(document.getElementById("qrcode"), value);
+      document.getElementById("info").innerText = "Đang đọc: " + value + " (Hàng " + (i+1) + "/" + rows.length + ")";
+      if (!scanned.includes(value)) scanned.push(value);
+    }
+
+    function next() {
+      if (data.length === 0) return;
+      if (index >= data.length - 1) {
+        stop();
+        document.getElementById("warning").innerText = "✅ Đã hết dữ liệu!";
+        return;
+      }
+      index++; showQR(index);
+    }
+
+    function prev() { if (data.length) { index = (index - 1 + data.length) % data.length; showQR(index); } }
+    function toggle() { playing = !playing; if (playing) start(); else stop(); }
+    function start() { stop(); playing = true; timer = setInterval(next, interval); }
+    function stop() { clearInterval(timer); playing = false; }
+    function changeSpeed() { interval = parseInt(document.getElementById("speed").value); document.getElementById("speedValue").innerText = interval + " ms"; if (playing) start(); }
+    function increaseSpeed() { let s = document.getElementById("speed"); s.value = Math.min(parseInt(s.value) + 100, 5000); changeSpeed(); }
+    function decreaseSpeed() { let s = document.getElementById("speed"); s.value = Math.max(parseInt(s.value) - 100, 100); changeSpeed(); }
+    function reset() { stop(); index = 0; scanned = []; emptyCount = 0; showQR(index); start(); }
+    function exportReport() { let content = "Danh sách mã QR đã đọc:\n\n" + scanned.join("\n"); let blob = new Blob([content], { type: "text/plain" }); let link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "QR_Report.txt"; link.click(); }
+  </script>
+</body>
+</html>
